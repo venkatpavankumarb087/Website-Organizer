@@ -177,6 +177,7 @@
       return categories.map(cat => ({
         id: String(cat.id || 'cat-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4)),
         name: String(cat.name || 'Category').trim().slice(0, 100),
+        accentColor: (typeof cat.accentColor === 'string' && /^#[0-9a-f]{3,8}$/i.test(cat.accentColor.trim())) ? cat.accentColor.trim() : '',
         links: Array.isArray(cat.links) ? cat.links.filter(l => l && this.isValidHttpUrl(l.url)).map(l => ({
           id: String(l.id || 'link-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4)),
           name: String(l.name || 'Website').trim().slice(0, 100),
@@ -197,6 +198,167 @@
       })).slice(0, 5);
     },
 
+    normalizeUrlKey(rawUrl) {
+      try {
+        const formatted = /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : 'https://' + rawUrl.trim();
+        const u = new URL(formatted);
+        return (u.hostname.replace(/^www\./i, '') + u.pathname.replace(/\/+$/, '') + u.search).toLowerCase();
+      } catch (e) {
+        return String(rawUrl || '').trim().toLowerCase();
+      }
+    },
+
+    findDuplicateLink(rawUrl, excludeLink = null) {
+      if (!this.isValidHttpUrl(rawUrl)) return null;
+      const targetKey = this.normalizeUrlKey(rawUrl);
+      for (const cat of this.categories) {
+        for (const link of (cat.links || [])) {
+          if (link === excludeLink) continue;
+          if (this.normalizeUrlKey(link.url) === targetKey) {
+            return { category: cat, link };
+          }
+        }
+      }
+      return null;
+    },
+
+    syncQuickAccessWithLink(oldUrl, updatedLink) {
+      const oldKey = this.normalizeUrlKey(oldUrl);
+      const newKey = this.normalizeUrlKey(updatedLink.url);
+      let changed = false;
+      this.quickAccessList.forEach(item => {
+        const key = this.normalizeUrlKey(item.url);
+        if (key === oldKey || key === newKey) {
+          item.name = updatedLink.name;
+          item.url = updatedLink.url;
+          try {
+            item.icon = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(new URL(updatedLink.url).hostname) + '&sz=64';
+          } catch (e) {}
+          changed = true;
+        }
+      });
+      if (changed) this.saveQuickAccess();
+    },
+
+    removeQuickAccessByUrl(url) {
+      const targetKey = this.normalizeUrlKey(url);
+      const before = this.quickAccessList.length;
+      this.quickAccessList = this.quickAccessList.filter(item => this.normalizeUrlKey(item.url) !== targetKey);
+      if (this.quickAccessList.length !== before) this.saveQuickAccess();
+    },
+
+    getStarterPreset(key) {
+      const packs = {
+        cse: [
+          ['DSA & Practice', [['Striver A2Z', 'https://takeuforward.org/strivers-a2z-dsa-course/'], ['LeetCode', 'https://leetcode.com/'], ['NeetCode', 'https://neetcode.io/'], ['GeeksforGeeks', 'https://www.geeksforgeeks.org/']]],
+          ['CS Core & Labs', [['CS50', 'https://cs50.harvard.edu/'], ['Visualgo', 'https://visualgo.net/en'], ['Overleaf', 'https://www.overleaf.com/'], ['GitHub Docs', 'https://docs.github.com/']]]
+        ],
+        webai: [
+          ['Frontend & UI', [['MDN Web Docs', 'https://developer.mozilla.org/'], ['Tailwind CSS', 'https://tailwindcss.com/'], ['Vercel', 'https://vercel.com/'], ['Supabase', 'https://supabase.com/']]],
+          ['AI Assistants', [['Gemini', 'https://gemini.google.com/'], ['ChatGPT', 'https://chatgpt.com/'], ['Claude', 'https://claude.ai/'], ['Perplexity', 'https://www.perplexity.ai/']]]
+        ],
+        placement: [
+          ['Coding Rounds', [['LeetCode', 'https://leetcode.com/'], ['CodeChef', 'https://www.codechef.com/'], ['HackerRank', 'https://www.hackerrank.com/'], ['IndiaBIX', 'https://www.indiabix.com/']]],
+          ['Jobs & Resume', [['LinkedIn Jobs', 'https://www.linkedin.com/jobs/'], ['Unstop', 'https://unstop.com/'], ['Naukri', 'https://www.naukri.com/'], ['Glassdoor', 'https://www.glassdoor.com/']]]
+        ]
+      };
+      const raw = packs[key] || [];
+      return raw.map(([name, sites], i) => ({
+        id: 'cat-' + key + '-' + Date.now() + '-' + i,
+        name,
+        links: sites.map(([siteName, url], j) => ({
+          id: 'link-' + key + '-' + Date.now() + '-' + i + '-' + j,
+          name: siteName,
+          url,
+          createdAt: Date.now(),
+          description: '',
+          history: []
+        }))
+      }));
+    },
+
+    importCategoriesWithMode(rawCategories, mode = 'merge', rawQuickAccess = null) {
+      const cleaned = this.cleanImportedCategories(rawCategories);
+      if (!cleaned.length) return 0;
+
+      if (mode === 'replace') {
+        this.categories = cleaned;
+        if (Array.isArray(rawQuickAccess)) {
+          this.quickAccessList = this.cleanImportedQuickAccess(rawQuickAccess);
+          this.saveQuickAccess();
+        }
+      } else {
+        cleaned.forEach(impCat => {
+          const existing = this.categories.find(c => c.name.trim().toLowerCase() === impCat.name.trim().toLowerCase());
+          if (existing) {
+            const existingKeys = new Set((existing.links || []).map(l => this.normalizeUrlKey(l.url)));
+            impCat.links.forEach(l => {
+              const key = this.normalizeUrlKey(l.url);
+              if (!existingKeys.has(key)) {
+                existing.links.push(l);
+                existingKeys.add(key);
+              }
+            });
+            if (!existing.accentColor && impCat.accentColor) existing.accentColor = impCat.accentColor;
+          } else {
+            this.categories.push(impCat);
+          }
+        });
+        if (Array.isArray(rawQuickAccess) && this.quickAccessList.length < 5) {
+          const cleanedQa = this.cleanImportedQuickAccess(rawQuickAccess);
+          const qaKeys = new Set(this.quickAccessList.map(q => this.normalizeUrlKey(q.url)));
+          cleanedQa.forEach(q => {
+            if (this.quickAccessList.length < 5 && !qaKeys.has(this.normalizeUrlKey(q.url))) {
+              this.quickAccessList.push(q);
+              qaKeys.add(this.normalizeUrlKey(q.url));
+            }
+          });
+          this.saveQuickAccess();
+        }
+      }
+
+      this.saveCategories();
+      if (window.UI) window.UI.render();
+      return cleaned.length;
+    },
+
+    parseBookmarksHtml(htmlText) {
+      const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+      const folderMap = new Map();
+      const anchors = doc.querySelectorAll('a[href]');
+
+      anchors.forEach(a => {
+        const href = a.getAttribute('href');
+        if (!this.isValidHttpUrl(href)) return;
+        let folderName = 'Imported Bookmarks';
+        const dl = a.closest('dl');
+        if (dl && dl.previousElementSibling && dl.previousElementSibling.tagName === 'H3') {
+          folderName = dl.previousElementSibling.textContent.trim() || folderName;
+        } else if (dl && dl.parentElement) {
+          const h3 = dl.parentElement.querySelector(':scope > h3');
+          if (h3 && h3.textContent.trim()) folderName = h3.textContent.trim();
+        }
+        if (!folderMap.has(folderName)) folderMap.set(folderName, []);
+        folderMap.get(folderName).push({
+          id: 'link-bm-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          name: (a.textContent || href).trim().slice(0, 100),
+          url: this.sanitizeHttpUrl(href),
+          createdAt: Date.now(),
+          description: '',
+          history: []
+        });
+      });
+
+      const result = [];
+      let idx = 0;
+      folderMap.forEach((links, name) => {
+        if (links.length) {
+          result.push({ id: 'cat-bm-' + Date.now() + '-' + idx++, name, links });
+        }
+      });
+      return result;
+    },
+
     initSavedTheme() {
       try {
         const saved = localStorage.getItem('websiteOrganizerThemeSettingsV3');
@@ -210,6 +372,17 @@
             document.body.style.backgroundImage = `linear-gradient(rgba(16, 24, 32, .38), rgba(16, 24, 32, .38)), url("${theme.value}")`;
           }
         }
+        const appearance = JSON.parse(localStorage.getItem('websiteOrganizerAppearanceV1') || 'null');
+        if (appearance) {
+          if (appearance.accentTitle && appearance.accentDot) {
+            document.documentElement.style.setProperty('--accent-title', appearance.accentTitle);
+            document.documentElement.style.setProperty('--accent-dot', appearance.accentDot);
+          }
+          if (appearance.cardOpacity !== undefined) {
+            const op = Math.min(0.65, Math.max(0.06, Number(appearance.cardOpacity) || 0.18));
+            document.documentElement.style.setProperty('--card-bg', `rgba(25, 40, 50, ${op})`);
+          }
+        }
       } catch (e) {}
     },
 
@@ -219,9 +392,20 @@
       const exportBtn = document.getElementById('exportDataButton');
       const importBtn = document.getElementById('importDataButton');
       const fileInput = document.getElementById('importFileInput');
+      const bookmarksBtn = document.getElementById('importBookmarksBtn');
+      const bookmarksInput = document.getElementById('importBookmarksInput');
+      const statusEl = document.getElementById('syncShareLoadStatus');
+
+      const setHubStatus = (ok, msg) => {
+        if (!statusEl) return;
+        statusEl.style.display = 'block';
+        statusEl.style.color = ok ? '#4ade80' : '#f87171';
+        statusEl.textContent = msg;
+      };
+
+      const getMode = () => document.querySelector('.import-mode-btn.is-active')?.dataset.importMode || 'merge';
 
       exportBtn?.addEventListener('click', () => {
-        if (window.UI) window.UI.closeActionMenu();
         const backup = {
           version: 2,
           exportedAt: new Date().toISOString(),
@@ -238,10 +422,10 @@
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
+        setHubStatus(true, '✅ JSON backup downloaded.');
       });
 
       importBtn?.addEventListener('click', () => {
-        if (window.UI) window.UI.closeActionMenu();
         if (fileInput) {
           fileInput.value = '';
           fileInput.click();
@@ -256,32 +440,46 @@
         reader.onload = ev => {
           try {
             const data = JSON.parse(ev.target.result);
-            let importedCats = null;
-            if (Array.isArray(data)) importedCats = data;
-            else if (data && Array.isArray(data.categories)) importedCats = data.categories;
-
-            if (importedCats && importedCats.length) {
-              this.categories = this.cleanImportedCategories(importedCats);
-              if (data && Array.isArray(data.quickAccess)) {
-                this.quickAccessList = this.cleanImportedQuickAccess(data.quickAccess);
-                this.saveQuickAccess();
-              }
-              this.saveCategories();
-              if (window.UI) window.UI.render();
-              alert('✅ Backup imported and validated successfully!');
-            }
+            const importedCats = Array.isArray(data) ? data : (data && Array.isArray(data.categories) ? data.categories : null);
+            if (!importedCats || !importedCats.length) throw new Error('Empty JSON');
+            const count = this.importCategoriesWithMode(importedCats, getMode(), data?.quickAccess);
+            setHubStatus(true, `✅ Imported ${count} categories (${getMode()}).`);
           } catch (err) {
-            alert('Could not read the backup JSON file.');
+            setHubStatus(false, '❌ Could not read the backup JSON file.');
+          }
+        };
+        reader.readAsText(file);
+      });
+
+      bookmarksBtn?.addEventListener('click', () => {
+        if (bookmarksInput) {
+          bookmarksInput.value = '';
+          bookmarksInput.click();
+        }
+      });
+
+      bookmarksInput?.addEventListener('change', () => {
+        const file = bookmarksInput.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = ev => {
+          try {
+            const parsed = this.parseBookmarksHtml(ev.target.result);
+            if (!parsed.length) throw new Error('No bookmarks found');
+            const count = this.importCategoriesWithMode(parsed, getMode());
+            setHubStatus(true, `✅ Imported ${count} bookmark folders (${getMode()}).`);
+          } catch (err) {
+            setHubStatus(false, '❌ No valid bookmarks found in that HTML file.');
           }
         };
         reader.readAsText(file);
       });
     },
 
-    // ── Sync & Share Logic ────────────────────────────────────────────
+    // ── Backup & Share Modal Logic ───────────────────────────────────
 
     bindSyncShare() {
-      const syncShareBtn = document.getElementById('syncShareButton');
+      const backupShareBtn = document.getElementById('backupShareButton');
       const overlay = document.getElementById('syncShareOverlay');
       const genBtn = document.getElementById('syncShareGenerateBtn');
       const loadBtn = document.getElementById('syncShareLoadBtn');
@@ -291,7 +489,31 @@
       const copyBtn = document.getElementById('syncShareCopyBtn');
       const statusEl = document.getElementById('syncShareLoadStatus');
 
-      syncShareBtn?.addEventListener('click', () => {
+      const setHubStatus = (ok, msg) => {
+        if (!statusEl) return;
+        statusEl.style.display = 'block';
+        statusEl.style.color = ok ? '#4ade80' : '#f87171';
+        statusEl.textContent = msg;
+      };
+
+      const getMode = () => document.querySelector('.import-mode-btn.is-active')?.dataset.importMode || 'merge';
+
+      document.querySelectorAll('.import-mode-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.import-mode-btn').forEach(b => b.classList.remove('is-active'));
+          btn.classList.add('is-active');
+        });
+      });
+
+      document.querySelectorAll('.preset-pack-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const presetCats = this.getStarterPreset(btn.dataset.preset);
+          const count = this.importCategoriesWithMode(presetCats, getMode());
+          setHubStatus(true, `✅ Loaded "${btn.textContent}" (${count} categories, ${getMode()}).`);
+        });
+      });
+
+      backupShareBtn?.addEventListener('click', () => {
         if (window.UI) window.UI.closeActionMenu();
         if (overlay) overlay.hidden = false;
         if (codeInput) codeInput.value = '';
@@ -299,7 +521,7 @@
         if (statusEl) statusEl.style.display = 'none';
       });
 
-      genBtn?.addEventListener('click', async () => {
+      genBtn?.addEventListener('click', () => {
         genBtn.disabled = true;
         genBtn.textContent = '⏳ Generating code...';
 
@@ -312,7 +534,7 @@
           if (codeDisplay) codeDisplay.textContent = token;
           if (resultBox) resultBox.style.display = 'flex';
         } catch (e) {
-          alert('Could not generate share code.');
+          setHubStatus(false, '❌ Could not generate share code.');
         } finally {
           genBtn.disabled = false;
           genBtn.textContent = '⚡ Generate Share Code';
@@ -327,60 +549,36 @@
             copyBtn.textContent = '✓ Copied!';
             setTimeout(() => { copyBtn.textContent = '📋 Copy'; }, 2000);
           } catch (e) {
-            prompt('Your share code:', code);
+            setHubStatus(false, '❌ Clipboard copy unavailable.');
           }
         }
       });
 
       loadBtn?.addEventListener('click', () => {
         const code = codeInput ? codeInput.value.trim() : '';
-        if (!code) {
-          if (statusEl) {
-            statusEl.style.display = 'block';
-            statusEl.style.color = '#f87171';
-            statusEl.textContent = 'Please enter a valid share code.';
-          }
+        if (!code || !code.startsWith('WW-')) {
+          setHubStatus(false, 'Please enter a valid WW- share code.');
           return;
         }
 
         try {
-          if (code.startsWith('WW-')) {
-            const raw = decodeURIComponent(escape(atob(code.slice(3))));
-            const compact = JSON.parse(raw);
-            if (Array.isArray(compact)) {
-              this.categories = this.cleanImportedCategories(
-            compact.map((c, i) => ({
-                id: 'cat-' + Date.now() + '-' + i,
-                name: c.n || 'Category ' + (i + 1),
-                links: (c.l || []).map((l, j) => ({
-                  id: 'link-' + Date.now() + '-' + j,
-                  name: l.n || 'Site',
-                  url: l.u,
-                  description: l.d || '',
-                  }))
-                }))
-              );
-              this.saveCategories();
-              if (window.UI) window.UI.render();
-
-              if (statusEl) {
-                statusEl.style.display = 'block';
-                statusEl.style.color = '#4ade80';
-                statusEl.textContent = '✅ Preset loaded successfully!';
-              }
-              setTimeout(() => {
-                if (overlay) overlay.hidden = true;
-              }, 1200);
-              return;
-            }
-          }
-          throw new Error('Unrecognized preset format.');
+          const raw = decodeURIComponent(escape(atob(code.slice(3))));
+          const compact = JSON.parse(raw);
+          if (!Array.isArray(compact)) throw new Error('Invalid format');
+          const mapped = compact.map((c, i) => ({
+            id: 'cat-' + Date.now() + '-' + i,
+            name: c.n || 'Category ' + (i + 1),
+            links: (c.l || []).map((l, j) => ({
+              id: 'link-' + Date.now() + '-' + j,
+              name: l.n || 'Site',
+              url: l.u,
+              description: l.d || ''
+            }))
+          }));
+          const count = this.importCategoriesWithMode(mapped, getMode());
+          setHubStatus(true, `✅ Share code loaded (${count} categories, ${getMode()}).`);
         } catch (err) {
-          if (statusEl) {
-            statusEl.style.display = 'block';
-            statusEl.style.color = '#f87171';
-            statusEl.textContent = '❌ Failed to load preset. Check the code.';
-          }
+          setHubStatus(false, '❌ Failed to load preset. Check the code.');
         }
       });
     }
