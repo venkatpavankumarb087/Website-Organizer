@@ -25,6 +25,42 @@
     { id: 'caveat', name: 'Caveat', family: "'Caveat', 'Segoe Print', cursive", style: 'normal' }
   ];
 
+  const CURATED_FONT_QUERIES = {
+    newsreader: 'Newsreader:ital,opsz,wght@1,6..72,400..700',
+    playfair: 'Playfair+Display:ital,wght@0,600;1,600',
+    lora: 'Lora:ital,wght@0,500;1,500',
+    merriweather: 'Merriweather:ital,wght@0,400;1,400',
+    cinzel: 'Cinzel:wght@600',
+    inter: 'Inter:wght@400;600',
+    roboto: 'Roboto:wght@400;500',
+    outfit: 'Outfit:wght@500',
+    'plus-jakarta': 'Plus+Jakarta+Sans:wght@500;700',
+    'space-grotesk': 'Space+Grotesk:wght@500;700',
+    'fira-code': 'Fira+Code:wght@500',
+    caveat: 'Caveat:wght@600'
+  };
+
+  function loadCuratedFontsInBackground(activeId) {
+    if (document.getElementById('curated-fonts-stylesheet')) return;
+    const families = Object.entries(CURATED_FONT_QUERIES)
+      .filter(([id]) => id !== activeId)
+      .map(([, query]) => 'family=' + query);
+    if (!families.length) return;
+    const link = document.createElement('link');
+    link.id = 'curated-fonts-stylesheet';
+    link.rel = 'stylesheet';
+    link.href = 'https://fonts.googleapis.com/css2?' + families.join('&') + '&display=swap';
+    document.head.append(link);
+  }
+
+  function loadWallpaperThumbnails(panel) {
+    panel.querySelectorAll('.theme-card-btn[data-thumb]').forEach(button => {
+      if (!button.style.backgroundImage && button.dataset.thumb) {
+        button.style.backgroundImage = 'url("' + button.dataset.thumb.replace(/["\\]/g, '\\$&') + '")';
+      }
+    });
+  }
+
 
   const GLOBAL_FONT_KEY = 'websiteOrganizerFontPreference';
   const IMPORTED_FONTS_KEY = 'websiteOrganizerCustomImportedFontsV1';
@@ -157,8 +193,48 @@
   let linkDrag = null;
   const linkRows = new WeakMap();
   const categoryCards = new WeakMap();
+  const modalFocusTargets = new WeakMap();
+
+  function clearInlineEditing() {
+    editingCategoryId = null;
+    renamingCategoryId = null;
+    editingLink = null;
+    linkFormCategoryId = null;
+    draftCategoryActive = false;
+    formError = '';
+    editLinkFormError = '';
+  }
+
+  function restoreModalFocus(modal) {
+    const saved = modalFocusTargets.get(modal);
+    modalFocusTargets.delete(modal);
+    requestAnimationFrame(() => {
+      let trigger = saved?.trigger;
+      if (!trigger?.isConnected || trigger.closest('[hidden]')) trigger = saved?.fallback?.();
+      if (!trigger?.isConnected || typeof trigger.focus !== 'function') return;
+      if (!trigger.isConnected) return;
+      try { trigger.focus({ preventScroll: true }); } catch { trigger.focus(); }
+    });
+  }
 
   const UI = {
+
+    rememberModalTrigger(modal, trigger = document.activeElement, fallback = null) {
+      if (modal && trigger && typeof trigger.focus === 'function') {
+        modalFocusTargets.set(modal, { trigger, fallback });
+      }
+    },
+
+    closeModal(modal) {
+      if (!modal) return;
+      if (modal.tagName === 'DIALOG') {
+        if (modal.open) modal.close();
+        else restoreModalFocus(modal);
+        return;
+      }
+      modal.hidden = true;
+      restoreModalFocus(modal);
+    },
     
     // ── Favicon 3-Source Fallback (Section 4) ─────────────────────────
 
@@ -244,7 +320,6 @@
           if (availableFonts.some(font => font.name.toLowerCase() === name.toLowerCase())) continue;
           const font = importedFont(name);
           availableFonts.push(font);
-          ensureImportedFont(font).catch(() => {}); // Keep saved fonts listed during network outages.
         }
       }
 
@@ -264,6 +339,7 @@
           status.hidden = true;
         }
         picker.focus();
+        this.rememberModalTrigger(importDialog, importButton, () => picker);
         importDialog.showModal();
       });
 
@@ -310,6 +386,7 @@
 
       for (const dialog of [importDialog, customDialog]) {
         dialog.querySelector('.dialog-close-btn').addEventListener('click', () => dialog.close());
+        dialog.addEventListener('close', () => restoreModalFocus(dialog));
       }
 
       importForm.addEventListener('submit', async e => {
@@ -365,6 +442,7 @@
             ...availableFonts.map(font => new Option(font.name, font.id)));
           select.value = availableFonts.some(font => font.id === nameFonts[key]) ? nameFonts[key] : '';
         }
+        this.rememberModalTrigger(customDialog, $('customFontBtn'), () => picker);
         customDialog.showModal();
       });
       customForm.addEventListener('submit', async e => {
@@ -414,6 +492,10 @@
       renderOptions();
       nameFonts = readFontSetting(NAME_FONTS_KEY, {});
       this.applyNameFonts();
+      for (const id of new Set([activeFontId, nameFonts.website, nameFonts.category])) {
+        const font = availableFonts.find(entry => entry.id === id);
+        if (font?.id.startsWith('import:')) ensureImportedFont(font).catch(() => {});
+      }
     },
 
     applyFont(fontId) {
@@ -460,6 +542,13 @@
       this.bindPanelResizer();
       this.bindCategoryReorder();
       this.bindLinkReorder();
+      let resizeTimer;
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          if (this.getColumnCount() !== lastColumnCount) this.render();
+        }, 120);
+      });
     },
 
     // ── Toast & Undo Notifications ──────────────────────────────────
@@ -624,7 +713,7 @@
             window.App.recordLinkHistory(foundLink);
           }
           if (item.url) {
-            window.open(item.url, '_blank');
+            window.open(item.url, '_blank', 'noopener,noreferrer');
           }
         });
 
@@ -675,6 +764,8 @@
       const modal = $('qaPickerModal');
       const bodyEl = $('qaPickerBody');
       if (!modal || !bodyEl) return;
+      this.rememberModalTrigger(modal, document.activeElement,
+        () => document.querySelector('#quickNavSlots button'));
 
       bodyEl.innerHTML = '';
       const categories = window.App.categories || [];
@@ -711,6 +802,10 @@
           linksCont.className = 'qa-picker-links';
 
           cat.links.forEach(l => {
+            const cleanUrl = window.App.sanitizeHttpUrl(l.url);
+            if (!cleanUrl) return;
+            const cleanIcon = 'https://www.google.com/s2/favicons?domain=' +
+              encodeURIComponent(new URL(cleanUrl).hostname) + '&sz=64';
             const itemRow = document.createElement('div');
             itemRow.className = 'qa-picker-link-item';
 
@@ -720,7 +815,7 @@
             const img = document.createElement('img');
             img.alt = '';
             img.className = 'qa-picker-icon-img';
-            this.loadFaviconWithFallback(img, l.url || l.icon, () => {
+            this.loadFaviconWithFallback(img, cleanUrl, () => {
               img.remove();
               const globe = document.createElement('span');
               globe.className = 'globe-fallback emoji-icon';
@@ -731,7 +826,7 @@
 
             const titleSpan = document.createElement('span');
             titleSpan.className = 'qa-picker-link-title';
-            titleSpan.textContent = l.name || l.url;
+            titleSpan.textContent = l.name || cleanUrl;
 
             itemRow.appendChild(iconSlot);
             itemRow.appendChild(titleSpan);
@@ -739,17 +834,17 @@
             itemRow.addEventListener('click', () => {
               if (window.App.quickAccessList.length >= 5) {
                 UI.showToast('Maximum 5 quick access websites allowed. Remove one first.');
-                modal.hidden = true;
+                this.closeModal(modal);
                 return;
               }
               window.App.quickAccessList.push({
                 name: l.name || 'Site',
-                url: l.url,
-                icon: img.src || l.icon || ''
+                url: cleanUrl,
+                icon: cleanIcon
               });
               window.App.saveQuickAccess();
               UI.renderQuickAccessBar();
-              modal.hidden = true;
+              this.closeModal(modal);
             });
 
             linksCont.appendChild(itemRow);
@@ -1053,6 +1148,7 @@
           titleButton.addEventListener('dblclick', e => {
             e.preventDefault();
             e.stopPropagation();
+            clearInlineEditing();
             renamingCategoryId = category.id;
             UI.render();
           });
@@ -1072,9 +1168,9 @@
         pencil.title = 'Edit links in ' + category.name;
         pencil.addEventListener('click', e => {
           e.stopPropagation();
-          editingCategoryId = editingCategoryId === category.id ? null : category.id;
-          linkFormCategoryId = null;
-          formError = '';
+          const nextCategoryId = editingCategoryId === category.id ? null : category.id;
+          clearInlineEditing();
+          editingCategoryId = nextCategoryId;
           UI.render();
         });
         heading.append(pencil);
@@ -1120,8 +1216,9 @@
         addLinkBtn.type = 'button';
         addLinkBtn.textContent = '＋ Add link';
         addLinkBtn.addEventListener('click', () => {
+          clearInlineEditing();
+          editingCategoryId = category.id;
           linkFormCategoryId = category.id;
-          formError = '';
           UI.render();
         });
 
@@ -1363,15 +1460,8 @@
 
       const logo = this.makeLogo(link.url, link.name);
       const descText = (link.description || '').trim();
-      if (descText) {
-        const noteBadge = document.createElement('span');
-        noteBadge.className = 'note-indicator emoji-icon';
-        noteBadge.textContent = '📝';
-        noteBadge.title = descText;
-        anchor.append(dot, name, noteBadge, logo);
-      } else {
-        anchor.append(dot, name, logo);
-      }
+      anchor.title = descText;
+      anchor.append(dot, name, logo);
 
       // Guest Mode Navigation & Strict URL Validation
       anchor.addEventListener('click', e => {
@@ -1387,14 +1477,18 @@
         }
 
         window.App.recordLinkHistory(link);
-        window.open(link.url, '_blank');
+        window.open(link.url, '_blank', 'noopener,noreferrer');
       });
 
       if (editMode) {
-        name.title = 'Double-click to edit name or address';
+        name.title = descText
+          ? descText + ' · Double-click to edit name or address'
+          : 'Double-click to edit name or address';
         name.addEventListener('dblclick', e => {
           e.preventDefault();
           e.stopPropagation();
+          clearInlineEditing();
+          editingCategoryId = category.id;
           editingLink = link;
           UI.render();
         });
@@ -1404,7 +1498,7 @@
           : link.name + ' · Right-click for details & history';
         anchor.addEventListener('contextmenu', e => {
           e.preventDefault();
-          UI.openLinkDetailsDialog(category, link);
+          UI.openLinkDetailsDialog(category, link, anchor);
         });
       }
 
@@ -1723,7 +1817,7 @@
                 break;
               }
             }
-            window.open(item.url, '_blank');
+            window.open(item.url, '_blank', 'noopener,noreferrer');
             return;
           }
         }
@@ -1750,11 +1844,11 @@
 
         // Escape: Dismiss active modals and exit edit mode
         if (e.key === 'Escape') {
-          if (!$('qaPickerModal').hidden) { $('qaPickerModal').hidden = true; return; }
-          if (!$('quickSaveOverlay').hidden) { $('quickSaveOverlay').hidden = true; return; }
-          if (!$('syncShareOverlay').hidden) { $('syncShareOverlay').hidden = true; return; }
-          if (!$('contactOverlay').hidden) { $('contactOverlay').hidden = true; return; }
-          if (!$('dialogOverlay').hidden) { $('dialogOverlay').hidden = true; return; }
+          if (!$('qaPickerModal').hidden) { this.closeModal($('qaPickerModal')); return; }
+          if (!$('quickSaveOverlay').hidden) { this.closeModal($('quickSaveOverlay')); return; }
+          if (!$('syncShareOverlay').hidden) { this.closeModal($('syncShareOverlay')); return; }
+          if (!$('contactOverlay').hidden) { this.closeModal($('contactOverlay')); return; }
+          if (!$('dialogOverlay').hidden) { this.closeModal($('dialogOverlay')); return; }
           if (window.AuthService) window.AuthService.closeAllAuthModals();
           if (!$('sidePanel').hidden) { this.closeSidePanel(); return; }
 
@@ -1766,6 +1860,8 @@
           const sb = $('siteSearch');
           if (sb && sb.value) {
             sb.value = '';
+            const clearBtn = $('searchClearBtn');
+            if (clearBtn) clearBtn.hidden = true;
             searchAutoOpenIds.clear();
             this.render();
             sb.blur();
@@ -1786,6 +1882,8 @@
       let openingFrame;
       const openSidePanel = () => {
         clearTimeout(closeTimer);
+        loadCuratedFontsInBackground(activeFontId);
+        loadWallpaperThumbnails(panel);
         panel.hidden = false;
         openingFrame = requestAnimationFrame(() => {
           panel.classList.add('is-open');
@@ -1802,6 +1900,28 @@
       };
 
       this.closeSidePanel = closeSidePanel;
+
+      const colorsGrid = $('colorsGrid');
+      const accentGrid = $('accentColorsGrid');
+      const syncColorSwatches = selectedColor => {
+        colorsGrid?.querySelectorAll('.color-swatch-btn').forEach(button => {
+          const selected = Boolean(selectedColor && button.dataset.color === selectedColor);
+          button.classList.toggle('active', selected);
+          button.setAttribute('aria-pressed', String(selected));
+        });
+      };
+      const syncAccentSwatches = selectedTitle => {
+        accentGrid?.querySelectorAll('.accent-swatch-btn').forEach(button => {
+          const selected = button.dataset.title === selectedTitle;
+          button.classList.toggle('is-active', selected);
+          button.setAttribute('aria-pressed', String(selected));
+        });
+      };
+      let savedTheme;
+      try { savedTheme = JSON.parse(localStorage.getItem('websiteOrganizerThemeSettingsV3') || 'null'); } catch {}
+      syncColorSwatches(savedTheme?.type === 'color' ? savedTheme.value : null);
+      const defaultAccent = accentGrid?.querySelector('.accent-swatch-btn.is-active')?.dataset.title;
+      syncAccentSwatches(defaultAccent);
 
       trigger?.addEventListener('click', e => {
         e.stopPropagation();
@@ -1825,8 +1945,7 @@
         const btn = e.target.closest('.color-swatch-btn');
         if (!btn) return;
         const color = btn.dataset.color;
-        document.querySelectorAll('.color-swatch-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
+        syncColorSwatches(color);
         document.body.style.backgroundColor = color;
         document.body.style.backgroundImage = 'none';
         try { localStorage.setItem('websiteOrganizerThemeSettingsV3', JSON.stringify({ type: 'color', value: color })); } catch(err){}
@@ -1834,10 +1953,15 @@
 
       // Themes selection (Misty Valley as default)
       const applyWallpaper = url => {
+        const safeUrl = window.App.sanitizeThemeImageUrl(url);
+        if (!safeUrl) {
+          this.showToast('Choose a valid HTTP, HTTPS, or image data URL.');
+          return;
+        }
         document.body.style.backgroundColor = '#101820';
-        document.body.style.backgroundImage = `linear-gradient(rgba(16, 24, 32, .38), rgba(16, 24, 32, .38)), url("${url}")`;
-        document.querySelectorAll('.color-swatch-btn').forEach(b => b.classList.remove('active'));
-        try { localStorage.setItem('websiteOrganizerThemeSettingsV3', JSON.stringify({ type: 'image', value: url })); } catch(err){}
+        document.body.style.backgroundImage = `linear-gradient(rgba(16, 24, 32, .38), rgba(16, 24, 32, .38)), url("${safeUrl}")`;
+        syncColorSwatches(null);
+        try { localStorage.setItem('websiteOrganizerThemeSettingsV3', JSON.stringify({ type: 'image', value: url.trim() })); } catch(err){}
       };
 
       $('themesGreeneryGrid')?.addEventListener('click', e => {
@@ -1858,18 +1982,13 @@
         } catch (err) {}
       };
 
-      const accentGrid = $('accentColorsGrid');
       const opacitySlider = $('cardOpacitySlider');
       const opacityValue = $('cardOpacityValue');
 
       try {
         const savedApp = JSON.parse(localStorage.getItem(APPEARANCE_KEY) || 'null');
         if (savedApp) {
-          if (savedApp.accentTitle && accentGrid) {
-            accentGrid.querySelectorAll('.accent-swatch-btn').forEach(b => {
-              b.classList.toggle('is-active', b.dataset.title === savedApp.accentTitle);
-            });
-          }
+          if (savedApp.accentTitle) syncAccentSwatches(savedApp.accentTitle);
           if (savedApp.cardOpacity !== undefined && opacitySlider) {
             opacitySlider.value = String(savedApp.cardOpacity);
             if (opacityValue) opacityValue.textContent = Math.round(Number(savedApp.cardOpacity) * 100) + '%';
@@ -1884,8 +2003,7 @@
         const d = btn.dataset.dot;
         document.documentElement.style.setProperty('--accent-title', t);
         document.documentElement.style.setProperty('--accent-dot', d);
-        accentGrid.querySelectorAll('.accent-swatch-btn').forEach(b => b.classList.remove('is-active'));
-        btn.classList.add('is-active');
+        syncAccentSwatches(t);
         saveAppearance({ accentTitle: t, accentDot: d });
       });
 
@@ -1896,7 +2014,7 @@
         saveAppearance({ cardOpacity: val });
       });
 
-      // Upload Custom Image (compressed via canvas max 1920px, 0.82 JPEG)
+      // Upload Custom Image (compressed via canvas max 1600px, 0.75 JPEG)
       $('uploadImageBtn')?.addEventListener('click', () => $('imageFileInput')?.click());
       $('imageFileInput')?.addEventListener('change', () => {
         const file = $('imageFileInput').files[0];
@@ -1905,7 +2023,7 @@
         reader.onload = ev => {
           const img = new Image();
           img.onload = () => {
-            const maxW = 1920;
+            const maxW = 1600;
             const scale = img.width > maxW ? (maxW / img.width) : 1;
             const canvas = document.createElement('canvas');
             canvas.width = Math.round(img.width * scale);
@@ -1913,7 +2031,7 @@
             const ctx = canvas.getContext('2d');
             if (ctx) {
               ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-              applyWallpaper(canvas.toDataURL('image/jpeg', 0.82));
+              applyWallpaper(canvas.toDataURL('image/jpeg', 0.75));
             } else {
               applyWallpaper(ev.target.result);
             }
@@ -1928,13 +2046,13 @@
       $('resetBgBtn')?.addEventListener('click', () => {
         document.body.style.backgroundColor = '#101820';
         document.body.style.backgroundImage = 'var(--default-bg-image)';
-        document.querySelectorAll('.color-swatch-btn').forEach(b => b.classList.remove('active'));
+        syncColorSwatches(null);
         document.documentElement.style.setProperty('--accent-title', '#aaf3df');
         document.documentElement.style.setProperty('--accent-dot', '#e8b5ff');
         document.documentElement.style.setProperty('--card-bg', 'rgba(25, 40, 50, .18)');
         if (opacitySlider) opacitySlider.value = '0.18';
         if (opacityValue) opacityValue.textContent = '18%';
-        accentGrid?.querySelectorAll('.accent-swatch-btn').forEach((b, i) => b.classList.toggle('is-active', i === 0));
+        syncAccentSwatches(defaultAccent);
         try {
           localStorage.removeItem('websiteOrganizerThemeSettingsV3');
           localStorage.removeItem(APPEARANCE_KEY);
@@ -1946,6 +2064,17 @@
       const panel = $('sidePanel');
       const resizer = $('panelResizer');
       if (!panel || !resizer) return;
+
+      const clearMobileSizing = () => {
+        if (window.innerWidth >= 900) return;
+        for (const element of [panel, resizer]) {
+          element.style.removeProperty('width');
+          element.style.removeProperty('max-width');
+          element.style.removeProperty('right');
+        }
+      };
+      window.addEventListener('resize', clearMobileSizing);
+      clearMobileSizing();
 
       let resizing = false;
       resizer.addEventListener('pointerdown', e => {
@@ -2027,6 +2156,7 @@
         closeMenu();
         if (window.AuthService) {
           window.AuthService.requireAuth(() => {
+            clearInlineEditing();
             UI.enterEditMode();
             draftCategoryActive = true;
             UI.render();
@@ -2054,10 +2184,7 @@
     exitEditMode() {
       editMode = false;
       document.body.classList.remove('edit-mode');
-      editingCategoryId = null;
-      renamingCategoryId = null;
-      editingLink = null;
-      draftCategoryActive = false;
+      clearInlineEditing();
       this.render();
     },
 
@@ -2159,7 +2286,7 @@
         if (firstLinkAnchor) {
           firstLinkAnchor.click();
         } else {
-          window.open(`https://www.google.com/search?q=${encodeURIComponent(raw)}`, '_blank');
+          window.open(`https://www.google.com/search?q=${encodeURIComponent(raw)}`, '_blank', 'noopener,noreferrer');
         }
       });
 
@@ -2179,7 +2306,7 @@
         const q = sb.value.trim();
         if (q) {
           saveQuery(q);
-          window.open(`https://www.google.com/search?q=${encodeURIComponent(q)}`, '_blank');
+          window.open(`https://www.google.com/search?q=${encodeURIComponent(q)}`, '_blank', 'noopener,noreferrer');
         }
       });
 
@@ -2187,7 +2314,7 @@
         const q = sb.value.trim();
         if (q) {
           saveQuery(q);
-          window.open(`https://www.bing.com/search?q=${encodeURIComponent(q)}`, '_blank');
+          window.open(`https://www.bing.com/search?q=${encodeURIComponent(q)}`, '_blank', 'noopener,noreferrer');
         }
       });
     },
@@ -2212,6 +2339,13 @@
         if (!/^https?:\/\//i.test(text) || !window.App.isValidHttpUrl(text)) return;
 
         const cleanUrl = window.App.sanitizeHttpUrl(text);
+        const duplicate = window.App.findDuplicateLink(cleanUrl);
+        if (duplicate) {
+          pendingUnsavedSite = null;
+          if (row) row.hidden = true;
+          UI.showToast(`Already saved in ${duplicate.category.name}`);
+          return;
+        }
         let siteName = cleanUrl;
         try {
           siteName = new URL(cleanUrl).hostname.replace(/^www\./i, '');
@@ -2250,7 +2384,7 @@
             const savedCat = cat.name;
             const savedName = pendingUnsavedSite.name;
             pendingUnsavedSite = null;
-            if (overlay) overlay.hidden = true;
+            this.closeModal(overlay);
             if (row) row.hidden = true;
             UI.render();
             UI.showToast(`Saved "${savedName}" to ${savedCat}.`);
@@ -2263,6 +2397,7 @@
         if (!pendingUnsavedSite || !overlay) return;
         renderCategoryChoices();
         if (addCatForm) addCatForm.hidden = true;
+        this.rememberModalTrigger(overlay, openBtn, () => $('siteSearch'));
         overlay.hidden = false;
       });
 
@@ -2295,7 +2430,7 @@
         window.App.saveCategories();
         pendingUnsavedSite = null;
         addCatForm.hidden = true;
-        if (overlay) overlay.hidden = true;
+        this.closeModal(overlay);
         if (row) row.hidden = true;
         UI.render();
         UI.showToast(`Created "${name}" and saved link.`);
@@ -2305,10 +2440,17 @@
     // ── System Modals: Link Details, QA Picker, Sync ──────────────────
 
     bindSystemModals() {
-      $('qaPickerCloseBtn')?.addEventListener('click', () => { $('qaPickerModal').hidden = true; });
-      $('dialogCloseBtn')?.addEventListener('click', () => { $('dialogOverlay').hidden = true; });
-      $('quickSaveCloseBtn')?.addEventListener('click', () => { $('quickSaveOverlay').hidden = true; });
-      $('contactCloseBtn')?.addEventListener('click', () => { $('contactOverlay').hidden = true; });
+      const overlays = ['qaPickerModal', 'dialogOverlay', 'quickSaveOverlay', 'contactOverlay', 'syncShareOverlay']
+        .map(id => $(id))
+        .filter(Boolean);
+      overlays.forEach(overlay => overlay.addEventListener('click', e => {
+        if (e.target === overlay) this.closeModal(overlay);
+      }));
+
+      $('qaPickerCloseBtn')?.addEventListener('click', () => this.closeModal($('qaPickerModal')));
+      $('dialogCloseBtn')?.addEventListener('click', () => this.closeModal($('dialogOverlay')));
+      $('quickSaveCloseBtn')?.addEventListener('click', () => this.closeModal($('quickSaveOverlay')));
+      $('contactCloseBtn')?.addEventListener('click', () => this.closeModal($('contactOverlay')));
       $('historyToggleBtn')?.addEventListener('click', () => {
         const listEl = $('dialogHistoryList');
         const arrow = $('historyToggleArrow');
@@ -2342,17 +2484,22 @@
         $('dialogDescInputContainer').hidden = false;
         $('dialogDescInput').focus();
       });
-      $('syncShareCloseBtn')?.addEventListener('click', () => { $('syncShareOverlay').hidden = true; });
+      $('syncShareCloseBtn')?.addEventListener('click', () => this.closeModal($('syncShareOverlay')));
 
       $('contactButton')?.addEventListener('click', () => {
         this.closeActionMenu();
+        this.rememberModalTrigger($('contactOverlay'), $('contactButton'), () => $('plusButton'));
         $('contactOverlay').hidden = false;
       });
 
       $('undoButton')?.addEventListener('click', () => this.performUndo());
     },
 
-    openLinkDetailsDialog(category, link) {
+    openLinkDetailsDialog(category, link, trigger = document.activeElement) {
+      this.rememberModalTrigger($('dialogOverlay'), trigger, () =>
+        Array.from(document.querySelectorAll('#categories .website-link')).find(anchor =>
+          anchor.getAttribute('href') === link.url &&
+          anchor.querySelector('.website-name')?.textContent === link.name));
       activeDialogLink = link;
       $('dialogLinkTitle').textContent = link.name;
       $('dialogUploadedTime').textContent = 'Uploaded: ' + new Date(link.createdAt || Date.now()).toLocaleDateString();

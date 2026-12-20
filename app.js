@@ -10,6 +10,22 @@
   const STORAGE_KEY = 'websiteOrganizerCategoriesV4';
   const QA_STORAGE_KEY = 'websiteOrganizerQuickAccessV2';
 
+  function encodeUtf8Base64(value) {
+    const bytes = new TextEncoder().encode(value);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function decodeUtf8Base64(value) {
+    const binary = atob(value);
+    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  }
+
   // 13 Rich Default Categories from Dashboard
   const defaultCategories = [
     ['work', 'Work', [['LinkedIn', 'https://www.linkedin.com/'], ['GitHub', 'https://github.com/']]],
@@ -170,6 +186,27 @@
       if (!this.isValidHttpUrl(rawUrl)) return null;
       const trimmed = rawUrl.trim();
       return /^https?:\/\//i.test(trimmed) ? trimmed : 'https://' + trimmed;
+    },
+
+    sanitizeThemeImageUrl(rawUrl) {
+      if (typeof rawUrl !== 'string') return '';
+      const value = rawUrl.trim();
+      if (!value || /[\u0000-\u001f\u007f]/.test(value)) return '';
+
+      let safeValue;
+      if (/^data:image\//i.test(value)) {
+        if (!/^data:image\/[a-z0-9.+-]+(?:;[^,]*)?,[\s\S]+$/i.test(value)) return '';
+        safeValue = value;
+      } else {
+        try {
+          const parsed = new URL(value);
+          if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return '';
+          safeValue = parsed.href;
+        } catch {
+          return '';
+        }
+      }
+      return safeValue.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     },
 
     cleanImportedCategories(categories) {
@@ -369,7 +406,10 @@
             document.body.style.backgroundImage = 'none';
           } else if (theme.type === 'image') {
             document.body.style.backgroundColor = '#101820';
-            document.body.style.backgroundImage = `linear-gradient(rgba(16, 24, 32, .38), rgba(16, 24, 32, .38)), url("${theme.value}")`;
+            const imageUrl = this.sanitizeThemeImageUrl(theme.value);
+            document.body.style.backgroundImage = imageUrl
+              ? `linear-gradient(rgba(16, 24, 32, .38), rgba(16, 24, 32, .38)), url("${imageUrl}")`
+              : 'none';
           }
         }
         const appearance = JSON.parse(localStorage.getItem('websiteOrganizerAppearanceV1') || 'null');
@@ -402,8 +442,6 @@
         statusEl.style.color = ok ? '#4ade80' : '#f87171';
         statusEl.textContent = msg;
       };
-
-      const getMode = () => document.querySelector('.import-mode-btn.is-active')?.dataset.importMode || 'merge';
 
       exportBtn?.addEventListener('click', () => {
         const backup = {
@@ -442,8 +480,8 @@
             const data = JSON.parse(ev.target.result);
             const importedCats = Array.isArray(data) ? data : (data && Array.isArray(data.categories) ? data.categories : null);
             if (!importedCats || !importedCats.length) throw new Error('Empty JSON');
-            const count = this.importCategoriesWithMode(importedCats, getMode(), data?.quickAccess);
-            setHubStatus(true, `✅ Imported ${count} categories (${getMode()}).`);
+            const count = this.importCategoriesWithMode(importedCats, 'merge', data?.quickAccess);
+            setHubStatus(true, `✅ Imported ${count} categories (merged).`);
           } catch (err) {
             setHubStatus(false, '❌ Could not read the backup JSON file.');
           }
@@ -466,8 +504,8 @@
           try {
             const parsed = this.parseBookmarksHtml(ev.target.result);
             if (!parsed.length) throw new Error('No bookmarks found');
-            const count = this.importCategoriesWithMode(parsed, getMode());
-            setHubStatus(true, `✅ Imported ${count} bookmark folders (${getMode()}).`);
+            const count = this.importCategoriesWithMode(parsed, 'merge');
+            setHubStatus(true, `✅ Imported ${count} bookmark folders (merged).`);
           } catch (err) {
             setHubStatus(false, '❌ No valid bookmarks found in that HTML file.');
           }
@@ -496,25 +534,20 @@
         statusEl.textContent = msg;
       };
 
-      const getMode = () => document.querySelector('.import-mode-btn.is-active')?.dataset.importMode || 'merge';
-
-      document.querySelectorAll('.import-mode-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          document.querySelectorAll('.import-mode-btn').forEach(b => b.classList.remove('is-active'));
-          btn.classList.add('is-active');
-        });
-      });
-
       document.querySelectorAll('.preset-pack-btn').forEach(btn => {
         btn.addEventListener('click', () => {
           const presetCats = this.getStarterPreset(btn.dataset.preset);
-          const count = this.importCategoriesWithMode(presetCats, getMode());
-          setHubStatus(true, `✅ Loaded "${btn.textContent}" (${count} categories, ${getMode()}).`);
+          const count = this.importCategoriesWithMode(presetCats, 'merge');
+          setHubStatus(true, `✅ Loaded "${btn.textContent}" (${count} categories, merged).`);
         });
       });
 
       backupShareBtn?.addEventListener('click', () => {
         if (window.UI) window.UI.closeActionMenu();
+        if (window.UI && overlay) {
+          window.UI.rememberModalTrigger(overlay, backupShareBtn,
+            () => document.getElementById('plusButton'));
+        }
         if (overlay) overlay.hidden = false;
         if (codeInput) codeInput.value = '';
         if (resultBox) resultBox.style.display = 'none';
@@ -530,7 +563,7 @@
             n: c.name,
             l: (c.links || []).map(l => ({ n: l.name, u: l.url, d: l.description || '' }))
           }));
-          const token = 'WW-' + btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+          const token = 'WW-' + encodeUtf8Base64(JSON.stringify(payload));
           if (codeDisplay) codeDisplay.textContent = token;
           if (resultBox) resultBox.style.display = 'flex';
         } catch (e) {
@@ -562,7 +595,7 @@
         }
 
         try {
-          const raw = decodeURIComponent(escape(atob(code.slice(3))));
+          const raw = decodeUtf8Base64(code.slice(3));
           const compact = JSON.parse(raw);
           if (!Array.isArray(compact)) throw new Error('Invalid format');
           const mapped = compact.map((c, i) => ({
@@ -575,8 +608,8 @@
               description: l.d || ''
             }))
           }));
-          const count = this.importCategoriesWithMode(mapped, getMode());
-          setHubStatus(true, `✅ Share code loaded (${count} categories, ${getMode()}).`);
+          const count = this.importCategoriesWithMode(mapped, 'merge');
+          setHubStatus(true, `✅ Share code loaded (${count} categories, merged).`);
         } catch (err) {
           setHubStatus(false, '❌ Failed to load preset. Check the code.');
         }
